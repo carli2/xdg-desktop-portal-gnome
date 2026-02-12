@@ -52,6 +52,8 @@ typedef struct {
   GDBusMethodInvocation *invocation;
   Request *request;
   GtkWindow *dialog;
+  GtkWidget *fake_parent;
+  GtkWindowGroup *window_group;
   GtkFileChooserAction action;
   gboolean multiple;
   ExternalWindow *external_parent;
@@ -77,6 +79,12 @@ file_dialog_handle_free (gpointer data)
   g_clear_pointer (&handle->app_id, g_free);
   g_clear_object (&handle->external_parent);
   g_clear_object (&handle->request);
+  g_clear_object (&handle->window_group);
+  if (handle->fake_parent)
+    {
+      gtk_window_destroy (GTK_WINDOW (handle->fake_parent));
+      g_clear_object (&handle->fake_parent);
+    }
   g_slist_free_full (handle->files, g_free);
   g_slist_free_full (handle->uris, g_free);
   g_hash_table_unref (handle->choices);
@@ -87,7 +95,12 @@ file_dialog_handle_free (gpointer data)
 static void
 file_dialog_handle_close (FileDialogHandle *handle)
 {
-  g_clear_pointer (&handle->dialog, gtk_window_destroy);
+  if (handle->dialog)
+    {
+      gtk_window_destroy (handle->dialog);
+      g_object_unref (handle->dialog);
+      handle->dialog = NULL;
+    }
   file_dialog_handle_free (handle);
 }
 
@@ -523,7 +536,7 @@ handle_open (XdpImplFileChooser    *object,
              const char            *arg_title,
              GVariant              *arg_options)
 {
-  g_autoptr(GtkWindowGroup) window_group = NULL;
+  GtkWindowGroup *window_group = NULL;
   g_autoptr (GVariant) choices = NULL;
   g_autoptr (GVariant) current_filter = NULL;
   g_autoptr(Request) request = NULL;
@@ -606,6 +619,8 @@ handle_open (XdpImplFileChooser    *object,
   gtk_window_group_add_window (window_group, dialog);
 
   handle = g_new0 (FileDialogHandle, 1);
+  handle->fake_parent = fake_parent;
+  handle->window_group = window_group;
   handle->impl = object;
   handle->invocation = invocation;
   handle->request = g_object_ref (request);
@@ -628,7 +643,7 @@ handle_open (XdpImplFileChooser    *object,
 
       for (i = 0; i < g_variant_n_children (choices); i++)
         {
-          GVariant *value = g_variant_get_child_value (choices, i);
+          g_autoptr(GVariant) value = g_variant_get_child_value (choices, i);
           deserialize_choice (GTK_FILE_CHOOSER (dialog), value, handle);
         }
     }
@@ -642,8 +657,8 @@ handle_open (XdpImplFileChooser    *object,
           GtkFileFilter *filter;
 
           filter = gtk_file_filter_new_from_gvariant (variant);
-          filters = g_slist_append (filters, g_object_ref (filter));
           gtk_file_chooser_add_filter (GTK_FILE_CHOOSER (dialog), filter);
+          filters = g_slist_append (filters, filter);
           g_variant_unref (variant);
         }
       g_variant_iter_free (iter);
@@ -766,8 +781,6 @@ handle_open (XdpImplFileChooser    *object,
     {
       restore_last_folder (handle, GTK_FILE_CHOOSER (dialog));
     }
-
-  g_object_unref (fake_parent);
 
   if (action == GTK_FILE_CHOOSER_ACTION_OPEN)
     {
